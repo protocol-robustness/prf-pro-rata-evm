@@ -72,6 +72,8 @@ contract ProRataEntitlementSettlementV2 {
     mapping(bytes32 operationId => Operation) private _operations;
     mapping(bytes32 operationId => mapping(uint256 word => uint256 bits)) private _consumedWords;
     mapping(bytes32 operationId => mapping(bytes32 identity => bool consumed)) public consumedClaimIdentity;
+    /// @notice Funded amounts and activated liabilities reserved per token.
+    mapping(address token => uint256 amount) public totalCustodiedLiability;
     bool private _entered;
 
     error Unauthorized(address caller);
@@ -206,6 +208,7 @@ contract ProRataEntitlementSettlementV2 {
         _transferFromExact(op.token, msg.sender, op.amount);
         op.fundingSource = msg.sender;
         op.status = Status.Funded;
+        totalCustodiedLiability[address(op.token)] += op.amount;
         emit OperationFunded(operationId, msg.sender, op.amount);
     }
 
@@ -214,6 +217,7 @@ contract ProRataEntitlementSettlementV2 {
         Operation storage op = _operations[operationId];
         if (op.status != Status.Funded || op.fundingSource == address(0)) revert InvalidState(op.status);
         op.status = Status.Cancelled;
+        totalCustodiedLiability[address(op.token)] -= op.amount;
         _transferExact(op.token, op.fundingSource, op.amount);
         emit OperationRefunded(operationId, op.fundingSource, op.amount);
     }
@@ -290,6 +294,7 @@ contract ProRataEntitlementSettlementV2 {
         op.claimedAmount = nextAmount;
         op.claimedCount = nextCount;
         op.outstandingLiability -= opening.amount;
+        totalCustodiedLiability[address(op.token)] -= opening.amount;
         op.status = Status.Claims;
         _transferExact(op.token, opening.beneficiary, opening.amount);
 
