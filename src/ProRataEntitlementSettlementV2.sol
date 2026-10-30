@@ -92,6 +92,9 @@ contract ProRataEntitlementSettlementV2 {
     error GenesisRootMismatch(bytes32 expected, bytes32 observed);
     error GenesisExecutionChainMismatch(uint256 expected, uint256 observed);
     error GenesisRuntimeCodeHashMismatch(bytes32 expected, bytes32 observed);
+    error InvalidProofModeSource();
+    error ProofModeSourceUnavailable();
+    error InvalidProofModeSourceValue(uint256 mode);
 
     event OperationCreated(
         bytes32 indexed operationId,
@@ -137,6 +140,7 @@ contract ProRataEntitlementSettlementV2 {
         {
             revert InvalidOperation();
         }
+        if (address(proofModeSource_).code.length == 0) revert InvalidProofModeSource();
         if (address(genesisAnchor_).code.length == 0) revert InvalidGenesisAnchor();
         if (!genesisAnchor_.isSealedState()) revert GenesisNotSealed();
         bytes32 observedGenesisRoot = genesisAnchor_.chainInstanceGenesisRoot();
@@ -156,6 +160,7 @@ contract ProRataEntitlementSettlementV2 {
         genesisAnchor = genesisAnchor_;
         chainInstanceGenesisRoot = observedGenesisRoot;
         proofModeSource = proofModeSource_;
+        _currentProofMode();
     }
 
     function createOperation(
@@ -216,6 +221,7 @@ contract ProRataEntitlementSettlementV2 {
     function activate(bytes32 operationId) external onlyAuthority {
         Operation storage op = _operations[operationId];
         if (op.status != Status.Funded) revert InvalidState(op.status);
+        _currentProofMode();
         op.outstandingLiability = op.amount;
         op.status = Status.Activated;
         emit OperationActivated(operationId, op.amount);
@@ -231,8 +237,7 @@ contract ProRataEntitlementSettlementV2 {
     ) external nonReentrant {
         Operation storage op = _operations[operationId];
         if (op.status != Status.Activated && op.status != Status.Claims) revert InvalidState(op.status);
-        uint8 liveMode = proofModeSource.currentEntitlementProofMode();
-        if (liveMode > uint8(ProofMode.Required)) revert InvalidProofMode(liveMode);
+        uint8 liveMode = _currentProofMode();
         if (uint8(callerMinimum) > uint8(ProofMode.Required)) revert InvalidProofMode(uint8(callerMinimum));
         ProofMode effectiveMode = op.immutableMinimumProofMode;
         if (liveMode > uint8(effectiveMode)) effectiveMode = ProofMode(liveMode);
@@ -302,6 +307,20 @@ contract ProRataEntitlementSettlementV2 {
             op.status = Status.Closed;
             emit OperationClosed(operationId, nextAmount, nextCount);
         }
+    }
+
+    /// @dev Check code presence and the exact ABI response at construction,
+    ///      activation, and every withdrawal. This avoids activating an
+    ///      irreversible liability against an EOA or unavailable policy source.
+    function _currentProofMode() private view returns (uint8 mode) {
+        address source = address(proofModeSource);
+        if (source.code.length == 0) revert InvalidProofModeSource();
+        (bool success, bytes memory result) =
+            source.staticcall(abi.encodeWithSelector(IProRataProofModeSource.currentEntitlementProofMode.selector));
+        if (!success || result.length != 32) revert ProofModeSourceUnavailable();
+        uint256 observed = abi.decode(result, (uint256));
+        if (observed > uint256(ProofMode.Required)) revert InvalidProofModeSourceValue(observed);
+        return uint8(observed);
     }
 
     function operation(bytes32 operationId) external view returns (Operation memory) {

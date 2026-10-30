@@ -60,12 +60,24 @@ contract SettlementTestToken is IProRataSettlementToken {
 }
 
     contract SettlementTestModeSource is IProRataProofModeSource {
-        uint8 public override currentEntitlementProofMode;
+        uint8 private _mode;
+        bool public unavailable;
 
         function setMode(uint8 mode) external {
-            currentEntitlementProofMode = mode;
+            _mode = mode;
+        }
+
+        function setUnavailable(bool value) external {
+            unavailable = value;
+        }
+
+        function currentEntitlementProofMode() external view override returns (uint8) {
+            require(!unavailable, "unavailable");
+            return _mode;
         }
     }
+
+    contract SettlementEmptyProofModeSource {}
 
         contract SettlementTestGenesisAnchor is IPrfChainInstanceGenesis {
             bytes32 private immutable _root;
@@ -350,6 +362,56 @@ contract SettlementTestToken is IProRataSettlementToken {
                     )
                 );
                 new ProRataEntitlementSettlementV2(address(this), anchor, bytes32(0), source);
+            }
+
+            function testSettlementRejectsProofModeSourcesWithoutCodeOrInterface() external {
+                SettlementTestGenesisAnchor anchor = new SettlementTestGenesisAnchor(
+                    CHAIN_INSTANCE_GENESIS_ROOT, block.chainid, true, false
+                );
+                VM.expectRevert(ProRataEntitlementSettlementV2.InvalidProofModeSource.selector);
+                new ProRataEntitlementSettlementV2(
+                    address(this), anchor, CHAIN_INSTANCE_GENESIS_ROOT,
+                    IProRataProofModeSource(address(0xdead))
+                );
+
+                SettlementEmptyProofModeSource emptySource = new SettlementEmptyProofModeSource();
+                VM.expectRevert(ProRataEntitlementSettlementV2.ProofModeSourceUnavailable.selector);
+                new ProRataEntitlementSettlementV2(
+                    address(this), anchor, CHAIN_INSTANCE_GENESIS_ROOT,
+                    IProRataProofModeSource(address(emptySource))
+                );
+
+                SettlementTestModeSource invalidMode = new SettlementTestModeSource();
+                invalidMode.setMode(2);
+                VM.expectRevert(
+                    abi.encodeWithSelector(
+                        ProRataEntitlementSettlementV2.InvalidProofModeSourceValue.selector, 2
+                    )
+                );
+                new ProRataEntitlementSettlementV2(
+                    address(this), anchor, CHAIN_INSTANCE_GENESIS_ROOT, invalidMode
+                );
+            }
+
+            function testUnavailableProofModeSourceBlocksActivationBeforeLiabilityIsLocked() external {
+                (
+                    SettlementTestToken token,
+                    SettlementTestModeSource source,
+                    ProRataEntitlementSettlementV2 settlement
+                ) = _createScenario(0, 0, address(0), block.chainid);
+                token.mint(address(this), 10);
+                token.approve(address(settlement), 10);
+                settlement.fund(OP);
+                source.setUnavailable(true);
+
+                VM.expectRevert(ProRataEntitlementSettlementV2.ProofModeSourceUnavailable.selector);
+                settlement.activate(OP);
+                require(
+                    settlement.operation(OP).status == ProRataEntitlementSettlementV2.Status.Funded,
+                    "failed activation changed operation state"
+                );
+                settlement.cancelAndRefund(OP);
+                require(token.balanceOf(address(this)) == 10, "funded amount was not refundable");
             }
 
             function _fixtureLeaf(string memory vector, uint256 index, bool table) private pure returns (bytes32) {
